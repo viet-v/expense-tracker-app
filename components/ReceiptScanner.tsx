@@ -18,16 +18,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useExpenses, ExpenseCategory, ExpenseLabel } from '@/contexts/ExpenseContext';
-import {
-  Camera as CameraIcon,
-  Image as ImageIcon,
-  RotateCcw,
-  X,
-  Check,
-  AlertCircle,
-  RefreshCw,
-  Edit3,
-} from 'lucide-react-native';
+import { Camera as CameraIcon, Image as ImageIcon, RotateCcw, X, Check, CircleAlert as AlertCircle, RefreshCw, CreditCard as Edit3 } from 'lucide-react-native';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 
