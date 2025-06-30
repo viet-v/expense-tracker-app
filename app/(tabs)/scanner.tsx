@@ -1,236 +1,132 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Alert, Image, Platform } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { CameraView, CameraType, useCameraPermissions } from 'expo-camera';
-import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
-import { Camera as CameraIcon, Image as ImageIcon, RotateCcw, Upload } from 'lucide-react-native';
-import { router } from 'expo-router';
+import { ScanLine, Camera, Image as ImageIcon } from 'lucide-react-native';
+import ReceiptScanner from '@/components/ReceiptScanner';
+
+interface ExtractedData {
+  amount: number;
+  description: string;
+  items?: Array<{ name: string; price: number }>;
+  confidence: number;
+  currency: 'USD' | 'VND';
+}
 
 export default function ScannerScreen() {
   const { colors } = useTheme();
   const { t } = useLanguage();
-  const [facing, setFacing] = useState<CameraType>('back');
-  const [permission, requestPermission] = useCameraPermissions();
-  const [isProcessing, setIsProcessing] = useState(false);
-  const [capturedImage, setCapturedImage] = useState<string | null>(null);
+  const [showScanner, setShowScanner] = useState(false);
 
-  const toggleCameraFacing = () => {
-    setFacing(current => (current === 'back' ? 'front' : 'back'));
+  const handleScanComplete = (data: ExtractedData) => {
+    const formatAmount = (amount: number, currency: string) => {
+      if (currency === 'VND') {
+        return new Intl.NumberFormat('vi-VN', {
+          style: 'currency',
+          currency: 'VND',
+        }).format(amount);
+      }
+      return new Intl.NumberFormat('en-US', {
+        style: 'currency',
+        currency: 'USD',
+      }).format(amount);
+    };
+
+    Alert.alert(
+      'Receipt Scanned Successfully!',
+      `Added expense: ${formatAmount(data.amount, data.currency)} for ${data.description}`,
+      [{ text: 'OK' }]
+    );
   };
 
-  const takePicture = async () => {
-    // Mock capture - in a real app, you'd capture from the camera
-    setIsProcessing(true);
-    
-    // Simulate processing time
-    setTimeout(() => {
-      setIsProcessing(false);
-      setCapturedImage('https://images.pexels.com/photos/5650026/pexels-photo-5650026.jpeg?auto=compress&cs=tinysrgb&w=300&h=400&dpr=2');
-      
-      // Mock extracted data - in a real app, you'd use OCR
-      const mockExpenseData = {
-        amount: 45.50,
-        description: 'Grocery Store Receipt',
-        category: 'grocery' as const,
-        label: 'must-have' as const,
-      };
-      
-      Alert.alert(
-        'Receipt Scanned!',
-        `Detected: $${mockExpenseData.amount} for ${mockExpenseData.description}`,
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { 
-            text: 'Add Expense',
-            onPress: () => {
-              // In a real app, you'd add the expense here
-              router.push('/(tabs)/expenses');
-            }
-          }
-        ]
-      );
-    }, 2000);
-  };
-
-  const pickImage = async () => {
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ImagePicker.MediaTypeOptions.Images,
-      allowsEditing: true,
-      aspect: [4, 3],
-      quality: 1,
-    });
-
-    if (!result.canceled) {
-      setIsProcessing(true);
-      setCapturedImage(result.assets[0].uri);
-      
-      // Simulate processing
-      setTimeout(() => {
-        setIsProcessing(false);
-        
-        const mockExpenseData = {
-          amount: 23.75,
-          description: 'Restaurant Bill',
-          category: 'food' as const,
-          label: 'nice-to-have' as const,
-        };
-        
-        Alert.alert(
-          'Receipt Scanned!',
-          `Detected: $${mockExpenseData.amount} for ${mockExpenseData.description}`,
-          [
-            { text: 'Cancel', style: 'cancel' },
-            { 
-              text: 'Add Expense',
-              onPress: () => {
-                router.push('/(tabs)/expenses');
-              }
-            }
-          ]
-        );
-      }, 2000);
-    }
-  };
-
-  // Web fallback - camera not supported
-  if (Platform.OS === 'web') {
-    return (
-      <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+  return (
+    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
+      <View style={styles.content}>
         <View style={styles.header}>
           <Text style={[styles.title, { color: colors.text }]}>
             {t('scanner.title')}
           </Text>
+          <Text style={[styles.subtitle, { color: colors.textSecondary }]}>
+            Scan receipts to automatically track your expenses
+          </Text>
         </View>
 
-        {isProcessing ? (
-          <View style={[styles.processingContainer, { backgroundColor: colors.surface }]}>
-            {capturedImage && (
-              <Image source={{ uri: capturedImage }} style={styles.capturedImage} />
-            )}
-            <Text style={[styles.processingText, { color: colors.text }]}>
-              {t('scanner.processing')}
-            </Text>
-          </View>
-        ) : (
-          <View style={styles.webFallbackContainer}>
-            <View style={[styles.webFallbackContent, { backgroundColor: colors.surface }]}>
-              <Upload size={64} color={colors.textSecondary} />
-              <Text style={[styles.webFallbackTitle, { color: colors.text }]}>
-                {t('scanner.webNotSupported')}
-              </Text>
-              <Text style={[styles.webFallbackDescription, { color: colors.textSecondary }]}>
-                {t('scanner.webFallbackDescription')}
-              </Text>
-              
-              <TouchableOpacity
-                style={[styles.uploadButton, { backgroundColor: colors.primary }]}
-                onPress={pickImage}
-              >
-                <ImageIcon size={20} color="white" />
-                <Text style={[styles.uploadButtonText, { color: 'white' }]}>
-                  {t('scanner.selectPhoto')}
+        <View style={[styles.scannerPreview, { backgroundColor: colors.surface }]}>
+          <ScanLine size={64} color={colors.primary} />
+          <Text style={[styles.previewTitle, { color: colors.text }]}>
+            Ready to Scan
+          </Text>
+          <Text style={[styles.previewDescription, { color: colors.textSecondary }]}>
+            Position your receipt within the camera frame for automatic detection
+          </Text>
+        </View>
+
+        <View style={styles.features}>
+          <Text style={[styles.featuresTitle, { color: colors.text }]}>
+            Features
+          </Text>
+          
+          <View style={styles.featuresList}>
+            <View style={styles.featureItem}>
+              <Camera size={20} color={colors.primary} />
+              <View style={styles.featureText}>
+                <Text style={[styles.featureTitle, { color: colors.text }]}>
+                  Smart Recognition
                 </Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        )}
-
-        <View style={styles.instructions}>
-          <Text style={[styles.instructionText, { color: colors.textSecondary }]}>
-            {Platform.OS === 'web' 
-              ? t('scanner.webInstructions')
-              : 'Position the receipt within the frame and tap the camera button'
-            }
-          </Text>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  // Native camera functionality
-  if (!permission) {
-    return <View />;
-  }
-
-  if (!permission.granted) {
-    return (
-      <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-        <View style={styles.permissionContainer}>
-          <Text style={[styles.permissionText, { color: colors.text }]}>
-            We need your permission to show the camera
-          </Text>
-          <TouchableOpacity
-            style={[styles.permissionButton, { backgroundColor: colors.primary }]}
-            onPress={requestPermission}
-          >
-            <Text style={[styles.permissionButtonText, { color: 'white' }]}>
-              Grant Permission
-            </Text>
-          </TouchableOpacity>
-        </View>
-      </SafeAreaView>
-    );
-  }
-
-  return (
-    <SafeAreaView style={[styles.container, { backgroundColor: colors.background }]}>
-      <View style={styles.header}>
-        <Text style={[styles.title, { color: colors.text }]}>
-          {t('scanner.title')}
-        </Text>
-      </View>
-
-      {isProcessing ? (
-        <View style={[styles.processingContainer, { backgroundColor: colors.surface }]}>
-          {capturedImage && (
-            <Image source={{ uri: capturedImage }} style={styles.capturedImage} />
-          )}
-          <Text style={[styles.processingText, { color: colors.text }]}>
-            {t('scanner.processing')}
-          </Text>
-        </View>
-      ) : (
-        <View style={styles.cameraContainer}>
-          <CameraView style={styles.camera} facing={facing}>
-            <View style={styles.overlay}>
-              {/* Scanning frame */}
-              <View style={[styles.scanFrame, { borderColor: colors.primary }]} />
-              
-              {/* Controls */}
-              <View style={styles.controls}>
-                <TouchableOpacity
-                  style={[styles.controlButton, { backgroundColor: colors.surface }]}
-                  onPress={pickImage}
-                >
-                  <ImageIcon size={24} color={colors.text} />
-                </TouchableOpacity>
-                
-                <TouchableOpacity
-                  style={[styles.captureButton, { backgroundColor: colors.primary }]}
-                  onPress={takePicture}
-                >
-                  <CameraIcon size={32} color="white" />
-                </TouchableOpacity>
-                
-                <TouchableOpacity
-                  style={[styles.controlButton, { backgroundColor: colors.surface }]}
-                  onPress={toggleCameraFacing}
-                >
-                  <RotateCcw size={24} color={colors.text} />
-                </TouchableOpacity>
+                <Text style={[styles.featureDescription, { color: colors.textSecondary }]}>
+                  Automatically detects amounts and merchant names
+                </Text>
               </View>
             </View>
-          </CameraView>
-        </View>
-      )}
 
-      <View style={styles.instructions}>
-        <Text style={[styles.instructionText, { color: colors.textSecondary }]}>
-          Position the receipt within the frame and tap the camera button
+            <View style={styles.featureItem}>
+              <ImageIcon size={20} color={colors.primary} />
+              <View style={styles.featureText}>
+                <Text style={[styles.featureTitle, { color: colors.text }]}>
+                  Multiple Languages
+                </Text>
+                <Text style={[styles.featureDescription, { color: colors.textSecondary }]}>
+                  Supports English and Vietnamese receipts
+                </Text>
+              </View>
+            </View>
+
+            <View style={styles.featureItem}>
+              <ScanLine size={20} color={colors.primary} />
+              <View style={styles.featureText}>
+                <Text style={[styles.featureTitle, { color: colors.text }]}>
+                  High Accuracy
+                </Text>
+                <Text style={[styles.featureDescription, { color: colors.textSecondary }]}>
+                  Advanced OCR technology for reliable results
+                </Text>
+              </View>
+            </View>
+          </View>
+        </View>
+
+        <TouchableOpacity
+          style={[styles.scanButton, { backgroundColor: colors.primary }]}
+          onPress={() => setShowScanner(true)}
+        >
+          <Camera size={24} color="white" />
+          <Text style={[styles.scanButtonText, { color: 'white' }]}>
+            Start Scanning
+          </Text>
+        </TouchableOpacity>
+
+        <Text style={[styles.instructions, { color: colors.textSecondary }]}>
+          Make sure your receipt is well-lit and all text is clearly visible for best results
         </Text>
       </View>
+
+      {showScanner && (
+        <ReceiptScanner
+          onScanComplete={handleScanComplete}
+          onClose={() => setShowScanner(false)}
+        />
+      )}
     </SafeAreaView>
   );
 }
@@ -239,144 +135,89 @@ const styles = StyleSheet.create({
   container: {
     flex: 1,
   },
-  header: {
+  content: {
+    flex: 1,
     padding: 16,
-    paddingBottom: 8,
+  },
+  header: {
+    alignItems: 'center',
+    marginBottom: 32,
   },
   title: {
-    fontSize: 24,
+    fontSize: 28,
     fontFamily: 'Inter-Bold',
+    marginBottom: 8,
   },
-  cameraContainer: {
-    flex: 1,
-    margin: 16,
+  subtitle: {
+    fontSize: 16,
+    fontFamily: 'Inter-Regular',
+    textAlign: 'center',
+    lineHeight: 22,
+  },
+  scannerPreview: {
+    alignItems: 'center',
+    padding: 32,
     borderRadius: 16,
-    overflow: 'hidden',
+    marginBottom: 32,
   },
-  camera: {
-    flex: 1,
+  previewTitle: {
+    fontSize: 20,
+    fontFamily: 'Inter-SemiBold',
+    marginTop: 16,
+    marginBottom: 8,
   },
-  overlay: {
-    flex: 1,
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    padding: 20,
-  },
-  scanFrame: {
-    width: 250,
-    height: 150,
-    borderWidth: 3,
-    borderRadius: 12,
-    borderStyle: 'dashed',
-    marginTop: 50,
-  },
-  controls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    width: '100%',
-    marginBottom: 40,
-  },
-  controlButton: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  captureButton: {
-    width: 72,
-    height: 72,
-    borderRadius: 36,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  instructions: {
-    padding: 16,
-    paddingTop: 8,
-  },
-  instructionText: {
+  previewDescription: {
     fontSize: 14,
     fontFamily: 'Inter-Regular',
     textAlign: 'center',
     lineHeight: 20,
   },
-  permissionContainer: {
+  features: {
+    marginBottom: 32,
+  },
+  featuresTitle: {
+    fontSize: 18,
+    fontFamily: 'Inter-SemiBold',
+    marginBottom: 16,
+  },
+  featuresList: {
+    gap: 16,
+  },
+  featureItem: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+  },
+  featureText: {
     flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 32,
   },
-  permissionText: {
-    fontSize: 16,
-    fontFamily: 'Inter-Regular',
-    textAlign: 'center',
-    marginBottom: 24,
-  },
-  permissionButton: {
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 8,
-  },
-  permissionButtonText: {
+  featureTitle: {
     fontSize: 16,
     fontFamily: 'Inter-SemiBold',
+    marginBottom: 2,
   },
-  processingContainer: {
-    flex: 1,
-    justifyContent: 'center',
+  featureDescription: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    lineHeight: 18,
+  },
+  scanButton: {
+    flexDirection: 'row',
     alignItems: 'center',
-    margin: 16,
-    borderRadius: 16,
-    padding: 20,
-  },
-  capturedImage: {
-    width: 200,
-    height: 150,
+    justifyContent: 'center',
+    paddingVertical: 16,
     borderRadius: 12,
-    marginBottom: 20,
+    gap: 8,
+    marginBottom: 16,
   },
-  processingText: {
+  scanButtonText: {
     fontSize: 18,
     fontFamily: 'Inter-SemiBold',
   },
-  webFallbackContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  webFallbackContent: {
-    alignItems: 'center',
-    padding: 32,
-    borderRadius: 16,
-    width: '100%',
-    maxWidth: 400,
-  },
-  webFallbackTitle: {
-    fontSize: 20,
-    fontFamily: 'Inter-Bold',
-    marginTop: 16,
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  webFallbackDescription: {
-    fontSize: 14,
+  instructions: {
+    fontSize: 12,
     fontFamily: 'Inter-Regular',
     textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 24,
-  },
-  uploadButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 8,
-    gap: 8,
-  },
-  uploadButtonText: {
-    fontSize: 16,
-    fontFamily: 'Inter-SemiBold',
+    lineHeight: 16,
   },
 });

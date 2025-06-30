@@ -31,10 +31,10 @@ const translations: Record<Language, Translations> = {
     'home.addExpense': 'Add Expense',
     
     // Scanner
-    'scanner.title': 'Scan Bill',
+    'scanner.title': 'Scan Receipt',
     'scanner.takePhoto': 'Take Photo',
     'scanner.selectPhoto': 'Select from Gallery',
-    'scanner.processing': 'Processing...',
+    'scanner.processing': 'Processing receipt...',
     'scanner.webNotSupported': 'Camera Not Available',
     'scanner.webFallbackDescription': 'Camera scanning is not available on web. You can upload an image of your receipt instead.',
     'scanner.webInstructions': 'Click the button above to select a receipt image from your device',
@@ -51,6 +51,13 @@ const translations: Record<Language, Translations> = {
     'analytics.byCategory': 'By Category',
     'analytics.byLabel': 'By Priority',
     'analytics.insights': 'Insights',
+    'analytics.categorySpending': 'Spending by Category',
+    'analytics.labelSpending': 'Spending by Priority',
+    'analytics.monthlyTrends': 'Monthly Trends',
+    'analytics.summary': 'Summary',
+    'analytics.totalIncome': 'Total Income',
+    'analytics.totalExpenses': 'Total Expenses',
+    'analytics.netSavings': 'Net Savings',
     
     // Categories
     'category.food': 'Food',
@@ -117,7 +124,7 @@ const translations: Record<Language, Translations> = {
     'scanner.title': 'Quét hóa đơn',
     'scanner.takePhoto': 'Chụp ảnh',
     'scanner.selectPhoto': 'Chọn từ thư viện',
-    'scanner.processing': 'Đang xử lý...',
+    'scanner.processing': 'Đang xử lý hóa đơn...',
     'scanner.webNotSupported': 'Camera Không Khả Dụng',
     'scanner.webFallbackDescription': 'Quét camera không khả dụng trên web. Bạn có thể tải lên hình ảnh hóa đơn thay thế.',
     'scanner.webInstructions': 'Nhấp vào nút trên để chọn hình ảnh hóa đơn từ thiết bị của bạn',
@@ -134,6 +141,13 @@ const translations: Record<Language, Translations> = {
     'analytics.byCategory': 'Theo danh mục',
     'analytics.byLabel': 'Theo độ ưu tiên',
     'analytics.insights': 'Thông tin chi tiết',
+    'analytics.categorySpending': 'Chi tiêu theo danh mục',
+    'analytics.labelSpending': 'Chi tiêu theo độ ưu tiên',
+    'analytics.monthlyTrends': 'Xu hướng hàng tháng',
+    'analytics.summary': 'Tóm tắt',
+    'analytics.totalIncome': 'Tổng thu nhập',
+    'analytics.totalExpenses': 'Tổng chi tiêu',
+    'analytics.netSavings': 'Tiết kiệm ròng',
     
     // Categories
     'category.food': 'Ăn uống',
