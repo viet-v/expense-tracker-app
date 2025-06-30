@@ -63,10 +63,10 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     // Simulate processing delay
     await new Promise(resolve => setTimeout(resolve, 2000 + Math.random() * 1000));
     
-    // Simulate potential OCR failure for testing error handling
-    if (Math.random() < 0.1 && retryCount < 2) {
-      throw new Error('OCR processing failed');
-    }
+    // Removed the simulated OCR failure that was causing crashes
+    // if (Math.random() < 0.1 && retryCount < 2) {
+    //   throw new Error('OCR processing failed');
+    // }
 
     // Mock multilingual OCR results based on language preference
     const mockResults = {
