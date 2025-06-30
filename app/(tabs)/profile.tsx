@@ -4,17 +4,8 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useAuth } from '@/contexts/AuthContext';
-import { 
-  Settings, 
-  Globe, 
-  Palette, 
-  LogOut, 
-  ChevronRight,
-  Moon,
-  Sun,
-  Smartphone
-} from 'lucide-react-native';
 import { router } from 'expo-router';
+import { Settings, Globe, Palette, LogOut, ChevronRight, Moon, Sun, Smartphone } from 'lucide-react-native';
 
 export default function ProfileScreen() {
   const { colors, theme, setTheme, isDark } = useTheme();
@@ -154,7 +145,7 @@ export default function ProfileScreen() {
                 {t('profile.signOut')}
               </Text>
             </View>
-            <ChevronRight size={16} color={colors.textSecondary} />
+            {/* <ChevronRight size={16} color={colors.textSecondary} /> */}
           </TouchableOpacity>
         </View>
 
