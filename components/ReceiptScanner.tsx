@@ -12,22 +12,49 @@ import {
   Modal,
   TextInput,
   ScrollView,
+  FlatList,
 } from 'react-native';
 import { CameraView, CameraType, useCameraPermissions } from 'expo-camera';
 import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useExpenses, ExpenseCategory, ExpenseLabel } from '@/contexts/ExpenseContext';
-import { Camera as CameraIcon, Image as ImageIcon, RotateCcw, X, Check, CircleAlert as AlertCircle, RefreshCw, CreditCard as Edit3 } from 'lucide-react-native';
+import { 
+  Camera as CameraIcon, 
+  Image as ImageIcon, 
+  RotateCcw, 
+  X, 
+  Check, 
+  AlertCircle, 
+  RefreshCw, 
+  Edit3,
+  Plus,
+  Minus,
+  DollarSign,
+  Settings,
+  Scan
+} from 'lucide-react-native';
+
+// Import Tesseract.js for OCR
+import Tesseract from 'tesseract.js';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
+
+interface ReceiptItem {
+  id: string;
+  name: string;
+  price: number;
+  quantity?: number;
+}
 
 interface ExtractedData {
   amount: number;
   description: string;
-  items?: Array<{ name: string; price: number }>;
+  items: ReceiptItem[];
   confidence: number;
   currency: 'USD' | 'VND';
+  merchantName?: string;
+  date?: string;
 }
 
 interface ScannerProps {
@@ -47,11 +74,12 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
   const [extractedData, setExtractedData] = useState<ExtractedData | null>(null);
   const [showEditModal, setShowEditModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [retryCount, setRetryCount] = useState(0);
+  const [currency, setCurrency] = useState<'USD' | 'VND'>('USD');
+  const [showSettings, setShowSettings] = useState(false);
   
   const cameraRef = useRef<CameraView>(null);
 
-  // Scanner viewport dimensions (90% width, 80% height)
+  // Scanner viewport dimensions
   const scannerWidth = screenWidth * 0.9;
   const scannerHeight = screenHeight * 0.8;
 
@@ -59,104 +87,162 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setFacing(current => (current === 'back' ? 'front' : 'back'));
   }, []);
 
-  const simulateOCR = useCallback(async (imageUri: string): Promise<ExtractedData> => {
-    // Simulate processing delay
-    await new Promise(resolve => setTimeout(resolve, 2000 + Math.random() * 1000));
-    
-    // Removed the simulated OCR failure that was causing crashes
-    // if (Math.random() < 0.1 && retryCount < 2) {
-    //   throw new Error('OCR processing failed');
-    // }
+  // Real OCR processing using Tesseract.js
+  const processImageWithOCR = useCallback(async (imageUri: string): Promise<ExtractedData> => {
+    try {
+      // Configure Tesseract for the selected language
+      const ocrLanguage = language === 'vi' ? 'vie+eng' : 'eng';
+      
+      // Process image with Tesseract
+      const { data: { text, confidence } } = await Tesseract.recognize(
+        imageUri,
+        ocrLanguage,
+        {
+          logger: m => console.log(m) // Optional: log progress
+        }
+      );
 
-    // Mock multilingual OCR results based on language preference
-    const mockResults = {
-      en: [
-        {
-          amount: 45.50,
-          description: 'Grocery Store Receipt',
-          items: [
-            { name: 'Milk', price: 3.99 },
-            { name: 'Bread', price: 2.50 },
-            { name: 'Eggs', price: 4.99 },
-            { name: 'Apples', price: 5.99 },
-          ],
-          confidence: 0.92,
-          currency: 'USD' as const,
-        },
-        {
-          amount: 23.75,
-          description: 'Restaurant Bill',
-          items: [
-            { name: 'Burger', price: 12.99 },
-            { name: 'Fries', price: 4.99 },
-            { name: 'Drink', price: 2.99 },
-            { name: 'Tax', price: 2.78 },
-          ],
-          confidence: 0.88,
-          currency: 'USD' as const,
-        },
-      ],
-      vi: [
-        {
-          amount: 125000,
-          description: 'Hóa đơn siêu thị',
-          items: [
-            { name: 'Sữa tươi', price: 25000 },
-            { name: 'Bánh mì', price: 15000 },
-            { name: 'Trứng gà', price: 35000 },
-            { name: 'Táo', price: 50000 },
-          ],
-          confidence: 0.89,
-          currency: 'VND' as const,
-        },
-        {
-          amount: 85000,
-          description: 'Hóa đơn nhà hàng',
-          items: [
-            { name: 'Phở bò', price: 45000 },
-            { name: 'Nước ngọt', price: 15000 },
-            { name: 'Chả giò', price: 25000 },
-          ],
-          confidence: 0.91,
-          currency: 'VND' as const,
-        },
-      ],
+      if (!text || text.trim().length === 0) {
+        throw new Error('No text detected in image. Please ensure the receipt is clear and well-lit.');
+      }
+
+      if (confidence < 60) {
+        throw new Error('Low confidence scan. Please try again with better lighting or a clearer image.');
+      }
+
+      // Parse the OCR text based on currency
+      const parsedData = parseReceiptText(text, currency, language);
+      
+      if (!parsedData.amount || parsedData.amount <= 0) {
+        throw new Error('Could not detect a valid total amount. Please ensure the receipt shows a clear total.');
+      }
+
+      if (parsedData.items.length === 0) {
+        throw new Error('No items detected. Please ensure all items are clearly visible.');
+      }
+
+      return {
+        ...parsedData,
+        confidence: confidence / 100, // Convert to 0-1 scale
+      };
+    } catch (error) {
+      console.error('OCR Error:', error);
+      throw error;
+    }
+  }, [currency, language]);
+
+  // Parse receipt text based on currency and language
+  const parseReceiptText = (text: string, currency: 'USD' | 'VND', language: string): Omit<ExtractedData, 'confidence'> => {
+    const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
+    
+    let items: ReceiptItem[] = [];
+    let totalAmount = 0;
+    let merchantName = '';
+    let receiptDate = '';
+
+    // Currency-specific patterns
+    const patterns = {
+      USD: {
+        price: /\$?(\d+\.?\d{0,2})/g,
+        total: /(?:total|sum|amount|subtotal)[\s:]*\$?(\d+\.?\d{0,2})/i,
+        item: /^(.+?)\s+\$?(\d+\.?\d{0,2})$/,
+      },
+      VND: {
+        price: /(\d{1,3}(?:[,.]?\d{3})*)\s*(?:đ|vnd|dong)?/gi,
+        total: /(?:tổng|total|sum|thành tiền|amount)[\s:]*(\d{1,3}(?:[,.]?\d{3})*)\s*(?:đ|vnd|dong)?/i,
+        item: /^(.+?)\s+(\d{1,3}(?:[,.]?\d{3})*)\s*(?:đ|vnd|dong)?$/,
+      }
     };
 
-    const results = mockResults[language as keyof typeof mockResults] || mockResults.en;
-    return results[Math.floor(Math.random() * results.length)];
-  }, [language, retryCount]);
+    const currentPatterns = patterns[currency];
+
+    // Extract merchant name (usually first few lines)
+    for (let i = 0; i < Math.min(3, lines.length); i++) {
+      const line = lines[i];
+      if (line.length > 3 && !currentPatterns.price.test(line)) {
+        merchantName = line;
+        break;
+      }
+    }
+
+    // Extract date
+    const datePattern = /(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/;
+    for (const line of lines) {
+      const dateMatch = line.match(datePattern);
+      if (dateMatch) {
+        receiptDate = dateMatch[1];
+        break;
+      }
+    }
+
+    // Extract total amount
+    for (const line of lines) {
+      const totalMatch = line.match(currentPatterns.total);
+      if (totalMatch) {
+        const amountStr = totalMatch[1].replace(/[,\.]/g, currency === 'USD' ? '.' : '');
+        totalAmount = parseFloat(amountStr) || 0;
+        break;
+      }
+    }
+
+    // Extract items
+    let itemId = 1;
+    for (const line of lines) {
+      const itemMatch = line.match(currentPatterns.item);
+      if (itemMatch) {
+        const itemName = itemMatch[1].trim();
+        const priceStr = itemMatch[2].replace(/[,]/g, currency === 'USD' ? '' : '');
+        const price = parseFloat(priceStr) || 0;
+
+        if (itemName.length > 2 && price > 0) {
+          // Skip lines that look like totals or taxes
+          if (!/(?:total|tax|subtotal|discount|tổng|thuế)/i.test(itemName)) {
+            items.push({
+              id: itemId.toString(),
+              name: itemName,
+              price: price,
+              quantity: 1,
+            });
+            itemId++;
+          }
+        }
+      }
+    }
+
+    // If no total found, calculate from items
+    if (totalAmount === 0 && items.length > 0) {
+      totalAmount = items.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
+    }
+
+    // Generate description
+    const description = merchantName || 
+      (items.length > 0 ? `Receipt from ${items[0].name.split(' ')[0]} store` : 'Receipt scan') ||
+      'Scanned receipt';
+
+    return {
+      amount: totalAmount,
+      description,
+      items,
+      currency,
+      merchantName: merchantName || undefined,
+      date: receiptDate || undefined,
+    };
+  };
 
   const processImage = useCallback(async (imageUri: string) => {
     setIsProcessing(true);
     setError(null);
     
     try {
-      const data = await simulateOCR(imageUri);
-      
-      // Validate extracted data
-      if (!data.amount || data.amount <= 0) {
-        throw new Error('Invalid amount detected');
-      }
-      
-      if (!data.description || data.description.trim().length === 0) {
-        throw new Error('No description found');
-      }
-      
-      if (data.confidence < 0.7) {
-        throw new Error('Low confidence scan - please try again');
-      }
-      
+      const data = await processImageWithOCR(imageUri);
       setExtractedData(data);
-      setRetryCount(0);
     } catch (error) {
-      console.error('OCR processing error:', error);
-      setError(error instanceof Error ? error.message : 'Processing failed');
-      setRetryCount(prev => prev + 1);
+      console.error('Processing error:', error);
+      setError(error instanceof Error ? error.message : 'Failed to process receipt');
     } finally {
       setIsProcessing(false);
     }
-  }, [simulateOCR]);
+  }, [processImageWithOCR]);
 
   const takePicture = useCallback(async () => {
     if (!cameraRef.current) return;
@@ -216,7 +302,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
         label: 'nice-to-have' as ExpenseLabel,
         date: new Date().toISOString(),
         imageUri: capturedImage || undefined,
-        notes: `Scanned receipt - Confidence: ${Math.round(data.confidence * 100)}%`,
+        notes: `Scanned receipt - Confidence: ${Math.round(data.confidence * 100)}%${data.merchantName ? ` - ${data.merchantName}` : ''}`,
       });
       
       onScanComplete(data);
@@ -231,7 +317,6 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setCapturedImage(null);
     setExtractedData(null);
     setError(null);
-    setRetryCount(0);
     setIsProcessing(false);
   }, []);
 
@@ -247,19 +332,25 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
             <Text style={[styles.title, { color: colors.text }]}>
               {t('scanner.title')}
             </Text>
-            <View style={{ width: 24 }} />
+            <TouchableOpacity onPress={() => setShowSettings(true)} style={styles.settingsButton}>
+              <Settings size={24} color={colors.text} />
+            </TouchableOpacity>
           </View>
 
+          {/* Currency Settings */}
+          <CurrencySelector
+            currency={currency}
+            setCurrency={setCurrency}
+            colors={colors}
+            t={t}
+          />
+
           {isProcessing ? (
-            <View style={[styles.processingContainer, { backgroundColor: colors.surface }]}>
-              {capturedImage && (
-                <Image source={{ uri: capturedImage }} style={styles.capturedImage} />
-              )}
-              <ActivityIndicator size="large" color={colors.primary} />
-              <Text style={[styles.processingText, { color: colors.text }]}>
-                {t('scanner.processing')}
-              </Text>
-            </View>
+            <ProcessingView
+              capturedImage={capturedImage}
+              colors={colors}
+              t={t}
+            />
           ) : extractedData ? (
             <ExtractedDataView
               data={extractedData}
@@ -273,12 +364,12 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
           ) : (
             <View style={styles.webFallbackContainer}>
               <View style={[styles.webFallbackContent, { backgroundColor: colors.surface }]}>
-                <ImageIcon size={64} color={colors.textSecondary} />
+                <Scan size={64} color={colors.primary} />
                 <Text style={[styles.webFallbackTitle, { color: colors.text }]}>
-                  {t('scanner.webNotSupported')}
+                  Receipt Scanner
                 </Text>
                 <Text style={[styles.webFallbackDescription, { color: colors.textSecondary }]}>
-                  {t('scanner.webFallbackDescription')}
+                  Upload a clear image of your receipt for automatic text recognition
                 </Text>
                 
                 <TouchableOpacity
@@ -287,7 +378,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
                 >
                   <ImageIcon size={20} color="white" />
                   <Text style={[styles.uploadButtonText, { color: 'white' }]}>
-                    {t('scanner.selectPhoto')}
+                    Select Receipt Image
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -318,15 +409,16 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
       <Modal visible animationType="slide" presentationStyle="fullScreen">
         <View style={[styles.container, { backgroundColor: colors.background }]}>
           <View style={styles.permissionContainer}>
+            <CameraIcon size={64} color={colors.textSecondary} />
             <Text style={[styles.permissionText, { color: colors.text }]}>
-              We need camera permission to scan receipts
+              Camera access is required to scan receipts
             </Text>
             <TouchableOpacity
               style={[styles.permissionButton, { backgroundColor: colors.primary }]}
               onPress={requestPermission}
             >
               <Text style={[styles.permissionButtonText, { color: 'white' }]}>
-                Grant Permission
+                Grant Camera Permission
               </Text>
             </TouchableOpacity>
           </View>
@@ -345,19 +437,25 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
           <Text style={[styles.title, { color: colors.text }]}>
             {t('scanner.title')}
           </Text>
-          <View style={{ width: 24 }} />
+          <TouchableOpacity onPress={() => setShowSettings(true)} style={styles.settingsButton}>
+            <Settings size={24} color={colors.text} />
+          </TouchableOpacity>
         </View>
 
+        {/* Currency Settings */}
+        <CurrencySelector
+          currency={currency}
+          setCurrency={setCurrency}
+          colors={colors}
+          t={t}
+        />
+
         {isProcessing ? (
-          <View style={[styles.processingContainer, { backgroundColor: colors.surface }]}>
-            {capturedImage && (
-              <Image source={{ uri: capturedImage }} style={styles.capturedImage} />
-            )}
-            <ActivityIndicator size="large" color={colors.primary} />
-            <Text style={[styles.processingText, { color: colors.text }]}>
-              {t('scanner.processing')}
-            </Text>
-          </View>
+          <ProcessingView
+            capturedImage={capturedImage}
+            colors={colors}
+            t={t}
+          />
         ) : extractedData ? (
           <ExtractedDataView
             data={extractedData}
@@ -374,9 +472,14 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
               ref={cameraRef}
               style={[styles.camera, { width: scannerWidth, height: scannerHeight }]} 
               facing={facing}
+              autofocus="on"
             >
               <View style={styles.overlay}>
-                <View style={[styles.scanFrame, { borderColor: colors.primary }]} />
+                <View style={[styles.scanFrame, { borderColor: colors.primary }]}>
+                  <Text style={[styles.scanInstructions, { color: colors.primary }]}>
+                    Position receipt within frame
+                  </Text>
+                </View>
                 
                 <View style={styles.controls}>
                   <TouchableOpacity
@@ -433,6 +536,90 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
   );
 }
 
+// Currency Selector Component
+function CurrencySelector({
+  currency,
+  setCurrency,
+  colors,
+  t,
+}: {
+  currency: 'USD' | 'VND';
+  setCurrency: (currency: 'USD' | 'VND') => void;
+  colors: any;
+  t: (key: string) => string;
+}) {
+  return (
+    <View style={[styles.currencySelector, { backgroundColor: colors.surface }]}>
+      <Text style={[styles.currencySelectorLabel, { color: colors.text }]}>
+        Currency:
+      </Text>
+      <View style={styles.currencyButtons}>
+        <TouchableOpacity
+          style={[
+            styles.currencyButton,
+            { 
+              backgroundColor: currency === 'USD' ? colors.primary : 'transparent',
+              borderColor: colors.primary,
+            }
+          ]}
+          onPress={() => setCurrency('USD')}
+        >
+          <DollarSign size={16} color={currency === 'USD' ? 'white' : colors.primary} />
+          <Text style={[
+            styles.currencyButtonText,
+            { color: currency === 'USD' ? 'white' : colors.primary }
+          ]}>
+            USD
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[
+            styles.currencyButton,
+            { 
+              backgroundColor: currency === 'VND' ? colors.primary : 'transparent',
+              borderColor: colors.primary,
+            }
+          ]}
+          onPress={() => setCurrency('VND')}
+        >
+          <Text style={[
+            styles.currencyButtonText,
+            { color: currency === 'VND' ? 'white' : colors.primary }
+          ]}>
+            VND
+          </Text>
+        </TouchableOpacity>
+      </View>
+    </View>
+  );
+}
+
+// Processing View Component
+function ProcessingView({
+  capturedImage,
+  colors,
+  t,
+}: {
+  capturedImage: string | null;
+  colors: any;
+  t: (key: string) => string;
+}) {
+  return (
+    <View style={[styles.processingContainer, { backgroundColor: colors.surface }]}>
+      {capturedImage && (
+        <Image source={{ uri: capturedImage }} style={styles.capturedImage} />
+      )}
+      <ActivityIndicator size="large" color={colors.primary} />
+      <Text style={[styles.processingText, { color: colors.text }]}>
+        Processing receipt with OCR...
+      </Text>
+      <Text style={[styles.processingSubtext, { color: colors.textSecondary }]}>
+        Extracting text and analyzing items
+      </Text>
+    </View>
+  );
+}
+
 // Extracted Data View Component
 function ExtractedDataView({
   data,
@@ -475,12 +662,23 @@ function ExtractedDataView({
           <Text style={[styles.resultTitle, { color: colors.text }]}>
             Scan Results
           </Text>
-          <View style={styles.confidenceContainer}>
-            <Text style={[styles.confidenceText, { color: colors.textSecondary }]}>
+          <View style={[styles.confidenceContainer, { backgroundColor: `${colors.success}20` }]}>
+            <Text style={[styles.confidenceText, { color: colors.success }]}>
               {Math.round(data.confidence * 100)}% confidence
             </Text>
           </View>
         </View>
+
+        {data.merchantName && (
+          <View style={styles.resultItem}>
+            <Text style={[styles.resultLabel, { color: colors.textSecondary }]}>
+              Merchant
+            </Text>
+            <Text style={[styles.resultValue, { color: colors.text }]}>
+              {data.merchantName}
+            </Text>
+          </View>
+        )}
 
         <View style={styles.resultItem}>
           <Text style={[styles.resultLabel, { color: colors.textSecondary }]}>
@@ -502,11 +700,11 @@ function ExtractedDataView({
 
         {data.items && data.items.length > 0 && (
           <View style={styles.itemsContainer}>
-            <Text style={[styles.itemsTitle, { color: colors.textSecondary }]}>
-              Items
+            <Text style={[styles.itemsTitle, { color: colors.text }]}>
+              Items ({data.items.length})
             </Text>
             {data.items.map((item, index) => (
-              <View key={index} style={styles.itemRow}>
+              <View key={item.id} style={[styles.itemRow, { borderBottomColor: colors.border }]}>
                 <Text style={[styles.itemName, { color: colors.text }]}>
                   {item.name}
                 </Text>
@@ -535,7 +733,7 @@ function ExtractedDataView({
           >
             <RefreshCw size={16} color={colors.warning} />
             <Text style={[styles.actionButtonText, { color: colors.warning }]}>
-              Retry
+              Rescan
             </Text>
           </TouchableOpacity>
 
@@ -614,27 +812,49 @@ function EditDataModal({
 }) {
   const [amount, setAmount] = useState(data.amount.toString());
   const [description, setDescription] = useState(data.description);
+  const [items, setItems] = useState<ReceiptItem[]>(data.items);
 
   const handleSave = () => {
     const editedData: ExtractedData = {
       ...data,
       amount: parseFloat(amount) || 0,
       description: description.trim() || data.description,
+      items: items,
     };
     onSave(editedData);
+  };
+
+  const updateItem = (id: string, field: keyof ReceiptItem, value: string | number) => {
+    setItems(prev => prev.map(item => 
+      item.id === id ? { ...item, [field]: value } : item
+    ));
+  };
+
+  const addItem = () => {
+    const newItem: ReceiptItem = {
+      id: Date.now().toString(),
+      name: '',
+      price: 0,
+      quantity: 1,
+    };
+    setItems(prev => [...prev, newItem]);
+  };
+
+  const removeItem = (id: string) => {
+    setItems(prev => prev.filter(item => item.id !== id));
   };
 
   return (
     <Modal visible animationType="slide" presentationStyle="pageSheet">
       <View style={[styles.editModalContainer, { backgroundColor: colors.background }]}>
-        <View style={styles.editModalHeader}>
+        <View style={[styles.editModalHeader, { borderBottomColor: colors.border }]}>
           <TouchableOpacity onPress={onClose}>
             <Text style={[styles.editModalCancel, { color: colors.textSecondary }]}>
               Cancel
             </Text>
           </TouchableOpacity>
           <Text style={[styles.editModalTitle, { color: colors.text }]}>
-            Edit Scan Results
+            Edit Receipt
           </Text>
           <TouchableOpacity onPress={handleSave}>
             <Text style={[styles.editModalSave, { color: colors.primary }]}>
@@ -646,10 +866,10 @@ function EditDataModal({
         <ScrollView style={styles.editModalContent}>
           <View style={styles.editFormGroup}>
             <Text style={[styles.editFormLabel, { color: colors.text }]}>
-              Amount
+              Total Amount
             </Text>
             <TextInput
-              style={[styles.editFormInput, { backgroundColor: colors.surface, color: colors.text }]}
+              style={[styles.editFormInput, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
               value={amount}
               onChangeText={setAmount}
               keyboardType="numeric"
@@ -663,12 +883,62 @@ function EditDataModal({
               Description
             </Text>
             <TextInput
-              style={[styles.editFormInput, { backgroundColor: colors.surface, color: colors.text }]}
+              style={[styles.editFormInput, { backgroundColor: colors.surface, color: colors.text, borderColor: colors.border }]}
               value={description}
               onChangeText={setDescription}
               placeholder="Enter description"
               placeholderTextColor={colors.textSecondary}
               multiline
+            />
+          </View>
+
+          <View style={styles.editFormGroup}>
+            <View style={styles.itemsHeader}>
+              <Text style={[styles.editFormLabel, { color: colors.text }]}>
+                Items
+              </Text>
+              <TouchableOpacity
+                style={[styles.addItemButton, { backgroundColor: colors.primary }]}
+                onPress={addItem}
+              >
+                <Plus size={16} color="white" />
+                <Text style={[styles.addItemButtonText, { color: 'white' }]}>
+                  Add Item
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <FlatList
+              data={items}
+              keyExtractor={(item) => item.id}
+              renderItem={({ item }) => (
+                <View style={[styles.editItemRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+                  <View style={styles.editItemInputs}>
+                    <TextInput
+                      style={[styles.editItemInput, { color: colors.text, borderColor: colors.border }]}
+                      value={item.name}
+                      onChangeText={(text) => updateItem(item.id, 'name', text)}
+                      placeholder="Item name"
+                      placeholderTextColor={colors.textSecondary}
+                    />
+                    <TextInput
+                      style={[styles.editItemInput, styles.editItemPriceInput, { color: colors.text, borderColor: colors.border }]}
+                      value={item.price.toString()}
+                      onChangeText={(text) => updateItem(item.id, 'price', parseFloat(text) || 0)}
+                      keyboardType="numeric"
+                      placeholder="0.00"
+                      placeholderTextColor={colors.textSecondary}
+                    />
+                  </View>
+                  <TouchableOpacity
+                    style={styles.removeItemButton}
+                    onPress={() => removeItem(item.id)}
+                  >
+                    <Minus size={16} color={colors.error} />
+                  </TouchableOpacity>
+                </View>
+              )}
+              scrollEnabled={false}
             />
           </View>
         </ScrollView>
@@ -691,8 +961,42 @@ const styles = StyleSheet.create({
   closeButton: {
     padding: 8,
   },
+  settingsButton: {
+    padding: 8,
+  },
   title: {
     fontSize: 18,
+    fontFamily: 'Inter-SemiBold',
+  },
+  currencySelector: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 12,
+  },
+  currencySelectorLabel: {
+    fontSize: 16,
+    fontFamily: 'Inter-SemiBold',
+  },
+  currencyButtons: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  currencyButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    borderRadius: 20,
+    borderWidth: 1,
+    gap: 4,
+  },
+  currencyButtonText: {
+    fontSize: 14,
     fontFamily: 'Inter-SemiBold',
   },
   cameraContainer: {
@@ -718,6 +1022,17 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     borderStyle: 'dashed',
     marginTop: 50,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  scanInstructions: {
+    fontSize: 16,
+    fontFamily: 'Inter-SemiBold',
+    textAlign: 'center',
+    backgroundColor: 'rgba(0,0,0,0.7)',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 8,
   },
   controls: {
     flexDirection: 'row',
@@ -758,6 +1073,13 @@ const styles = StyleSheet.create({
     fontSize: 18,
     fontFamily: 'Inter-SemiBold',
     marginTop: 16,
+    textAlign: 'center',
+  },
+  processingSubtext: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    marginTop: 8,
+    textAlign: 'center',
   },
   resultContainer: {
     flex: 1,
@@ -788,7 +1110,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 4,
     borderRadius: 12,
-    backgroundColor: 'rgba(16, 185, 129, 0.1)',
   },
   confidenceText: {
     fontSize: 12,
@@ -820,7 +1141,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingVertical: 8,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(0,0,0,0.1)',
   },
   itemName: {
     fontSize: 14,
@@ -935,7 +1255,7 @@ const styles = StyleSheet.create({
     fontSize: 16,
     fontFamily: 'Inter-Regular',
     textAlign: 'center',
-    marginBottom: 24,
+    marginVertical: 24,
   },
   permissionButton: {
     paddingHorizontal: 24,
@@ -955,7 +1275,6 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     padding: 16,
     borderBottomWidth: 1,
-    borderBottomColor: '#E5E7EB',
   },
   editModalTitle: {
     fontSize: 18,
@@ -986,5 +1305,50 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     fontSize: 16,
     fontFamily: 'Inter-Regular',
+    borderWidth: 1,
+  },
+  itemsHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 12,
+  },
+  addItemButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 6,
+    gap: 4,
+  },
+  addItemButtonText: {
+    fontSize: 12,
+    fontFamily: 'Inter-SemiBold',
+  },
+  editItemRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+  },
+  editItemInputs: {
+    flex: 1,
+    gap: 8,
+  },
+  editItemInput: {
+    padding: 8,
+    borderRadius: 6,
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    borderWidth: 1,
+  },
+  editItemPriceInput: {
+    // Additional styles for price input if needed
+  },
+  removeItemButton: {
+    padding: 8,
+    marginLeft: 8,
   },
 });
