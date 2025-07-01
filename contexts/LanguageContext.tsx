@@ -38,6 +38,8 @@ const translations: Record<Language, Translations> = {
     'scanner.webNotSupported': 'Camera Not Available',
     'scanner.webFallbackDescription': 'Camera scanning is not available on web. You can upload an image of your receipt instead.',
     'scanner.webInstructions': 'Click the button above to select a receipt image from your device',
+    'scanner.manualEntryDescription': 'Please enter receipt details manually',
+    'scanner.nativeNotice': 'On mobile, capture your receipt image and manually enter the details for accurate tracking.',
     
     // Expenses
     'expenses.title': 'Expenses',
@@ -128,6 +130,8 @@ const translations: Record<Language, Translations> = {
     'scanner.webNotSupported': 'Camera Không Khả Dụng',
     'scanner.webFallbackDescription': 'Quét camera không khả dụng trên web. Bạn có thể tải lên hình ảnh hóa đơn thay thế.',
     'scanner.webInstructions': 'Nhấp vào nút trên để chọn hình ảnh hóa đơn từ thiết bị của bạn',
+    'scanner.manualEntryDescription': 'Vui lòng nhập thông tin hóa đơn thủ công',
+    'scanner.nativeNotice': 'Trên di động, chụp ảnh hóa đơn và nhập thông tin thủ công để theo dõi chính xác.',
     
     // Expenses
     'expenses.title': 'Chi tiêu',

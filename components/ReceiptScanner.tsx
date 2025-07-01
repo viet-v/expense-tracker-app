@@ -80,6 +80,19 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setFacing(current => (current === 'back' ? 'front' : 'back'));
   }, []);
 
+  // Create default extracted data for manual entry
+  const createDefaultExtractedData = useCallback((imageUri?: string): ExtractedData => {
+    return {
+      amount: 0,
+      description: t('scanner.manualEntryDescription'),
+      items: [],
+      confidence: 1, // Set to 1 for manual entry
+      currency: currency,
+      merchantName: '',
+      date: new Date().toISOString().split('T')[0], // Today's date in YYYY-MM-DD format
+    };
+  }, [currency, t]);
+
   // Real OCR processing using Tesseract.js (web only)
   const processImageWithOCR = useCallback(async (imageUri: string): Promise<ExtractedData> => {
     try {
@@ -232,15 +245,37 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setError(null);
     
     try {
-      const data = await processImageWithOCR(imageUri);
-      setExtractedData(data);
+      // For web platform, attempt OCR processing
+      if (Platform.OS === 'web') {
+        const data = await processImageWithOCR(imageUri);
+        setExtractedData(data);
+      } else {
+        // For native platforms, create default data and open manual entry
+        const defaultData = createDefaultExtractedData(imageUri);
+        setExtractedData(defaultData);
+        // Automatically open edit modal for manual entry on native
+        setTimeout(() => {
+          setShowEditModal(true);
+        }, 100);
+      }
     } catch (error) {
       console.error('Processing error:', error);
-      setError(error instanceof Error ? error.message : 'Failed to process receipt');
+      
+      // For web platform errors, show error message
+      if (Platform.OS === 'web') {
+        setError(error instanceof Error ? error.message : 'Failed to process receipt');
+      } else {
+        // For native platforms, fallback to manual entry even on error
+        const defaultData = createDefaultExtractedData(imageUri);
+        setExtractedData(defaultData);
+        setTimeout(() => {
+          setShowEditModal(true);
+        }, 100);
+      }
     } finally {
       setIsProcessing(false);
     }
-  }, [processImageWithOCR]);
+  }, [processImageWithOCR, createDefaultExtractedData]);
 
   const takePicture = useCallback(async () => {
     if (!cameraRef.current) return;
@@ -450,9 +485,9 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
 
         {/* Native platform notice */}
         <View style={[styles.nativeNoticeContainer, { backgroundColor: colors.surface }]}>
-          <AlertCircle size={20} color={colors.warning} />
+          <AlertCircle size={20} color={colors.primary} />
           <Text style={[styles.nativeNoticeText, { color: colors.text }]}>
-            Automatic OCR scanning is only available on web. On mobile, you can capture images and manually enter receipt details.
+            {t('scanner.nativeNotice')}
           </Text>
         </View>
 
@@ -620,7 +655,7 @@ function ProcessingView({
         {Platform.OS === 'web' ? 'Processing receipt with OCR...' : 'Image captured successfully'}
       </Text>
       <Text style={[styles.processingSubtext, { color: colors.textSecondary }]}>
-        {Platform.OS === 'web' ? 'Extracting text and analyzing items' : 'Please manually enter receipt details'}
+        {Platform.OS === 'web' ? 'Extracting text and analyzing items' : t('scanner.manualEntryDescription')}
       </Text>
     </View>
   );
@@ -666,11 +701,11 @@ function ExtractedDataView({
       <View style={[styles.resultCard, { backgroundColor: colors.surface }]}>
         <View style={styles.resultHeader}>
           <Text style={[styles.resultTitle, { color: colors.text }]}>
-            Scan Results
+            {Platform.OS === 'web' ? 'Scan Results' : 'Receipt Details'}
           </Text>
           <View style={[styles.confidenceContainer, { backgroundColor: `${colors.success}20` }]}>
             <Text style={[styles.confidenceText, { color: colors.success }]}>
-              {Math.round(data.confidence * 100)}% confidence
+              {Platform.OS === 'web' ? `${Math.round(data.confidence * 100)}% confidence` : 'Manual Entry'}
             </Text>
           </View>
         </View>
@@ -691,7 +726,7 @@ function ExtractedDataView({
             Total Amount
           </Text>
           <Text style={[styles.resultValue, { color: colors.text }]}>
-            {formatAmount(data.amount, data.currency)}
+            {data.amount > 0 ? formatAmount(data.amount, data.currency) : 'Not set'}
           </Text>
         </View>
 
