@@ -21,8 +21,15 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { useExpenses, ExpenseCategory, ExpenseLabel } from '@/contexts/ExpenseContext';
 import { Camera as CameraIcon, Image as ImageIcon, RotateCcw, X, Check, CircleAlert as AlertCircle, RefreshCw, CreditCard as Edit3, Plus, Minus, DollarSign, Settings, Scan } from 'lucide-react-native';
 
-// Import Tesseract.js for OCR
-import Tesseract from 'tesseract.js';
+// Conditional import for Tesseract.js - only available on web
+let Tesseract: any = null;
+if (Platform.OS === 'web') {
+  try {
+    Tesseract = require('tesseract.js');
+  } catch (error) {
+    console.warn('Tesseract.js not available:', error);
+  }
+}
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 
@@ -73,9 +80,14 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setFacing(current => (current === 'back' ? 'front' : 'back'));
   }, []);
 
-  // Real OCR processing using Tesseract.js
+  // Real OCR processing using Tesseract.js (web only)
   const processImageWithOCR = useCallback(async (imageUri: string): Promise<ExtractedData> => {
     try {
+      // Check if we're on web and Tesseract is available
+      if (Platform.OS !== 'web' || !Tesseract) {
+        throw new Error('OCR is only available on web platform. Please use the web version for automatic receipt scanning.');
+      }
+
       // Configure Tesseract for the selected language
       const ocrLanguage = language === 'vi' ? 'vie+eng' : 'eng';
       
@@ -385,7 +397,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     );
   }
 
-  // Native camera implementation
+  // Native camera implementation - OCR not available
   if (!permission) {
     return <View />;
   }
@@ -435,6 +447,14 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
           colors={colors}
           t={t}
         />
+
+        {/* Native platform notice */}
+        <View style={[styles.nativeNoticeContainer, { backgroundColor: colors.surface }]}>
+          <AlertCircle size={20} color={colors.warning} />
+          <Text style={[styles.nativeNoticeText, { color: colors.text }]}>
+            Automatic OCR scanning is only available on web. On mobile, you can capture images and manually enter receipt details.
+          </Text>
+        </View>
 
         {isProcessing ? (
           <ProcessingView
@@ -597,10 +617,10 @@ function ProcessingView({
       )}
       <ActivityIndicator size="large" color={colors.primary} />
       <Text style={[styles.processingText, { color: colors.text }]}>
-        Processing receipt with OCR...
+        {Platform.OS === 'web' ? 'Processing receipt with OCR...' : 'Image captured successfully'}
       </Text>
       <Text style={[styles.processingSubtext, { color: colors.textSecondary }]}>
-        Extracting text and analyzing items
+        {Platform.OS === 'web' ? 'Extracting text and analyzing items' : 'Please manually enter receipt details'}
       </Text>
     </View>
   );
@@ -713,15 +733,17 @@ function ExtractedDataView({
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity
-            style={[styles.actionButton, styles.retryButton, { borderColor: colors.warning }]}
-            onPress={onRetry}
-          >
-            <RefreshCw size={16} color={colors.warning} />
-            <Text style={[styles.actionButtonText, { color: colors.warning }]}>
-              Rescan
-            </Text>
-          </TouchableOpacity>
+          {Platform.OS === 'web' && (
+            <TouchableOpacity
+              style={[styles.actionButton, styles.retryButton, { borderColor: colors.warning }]}
+              onPress={onRetry}
+            >
+              <RefreshCw size={16} color={colors.warning} />
+              <Text style={[styles.actionButtonText, { color: colors.warning }]}>
+                Rescan
+              </Text>
+            </TouchableOpacity>
+          )}
 
           <TouchableOpacity
             style={[styles.actionButton, styles.saveButton, { backgroundColor: colors.primary }]}
@@ -759,7 +781,7 @@ function ErrorView({
         {error}
       </Text>
       <View style={styles.errorActions}>
-        {canRetry && (
+        {canRetry && Platform.OS === 'web' && (
           <TouchableOpacity
             style={[styles.errorButton, { backgroundColor: colors.warning }]}
             onPress={onRetry}
@@ -984,6 +1006,22 @@ const styles = StyleSheet.create({
   currencyButtonText: {
     fontSize: 14,
     fontFamily: 'Inter-SemiBold',
+  },
+  nativeNoticeContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 12,
+    marginHorizontal: 16,
+    marginBottom: 16,
+    borderRadius: 12,
+    gap: 8,
+  },
+  nativeNoticeText: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    flex: 1,
+    lineHeight: 20,
   },
   cameraContainer: {
     flex: 1,
