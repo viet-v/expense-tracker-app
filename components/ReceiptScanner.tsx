@@ -19,17 +19,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { useTheme } from '@/contexts/ThemeContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { useExpenses, ExpenseCategory, ExpenseLabel } from '@/contexts/ExpenseContext';
-import { Camera as CameraIcon, Image as ImageIcon, RotateCcw, X, Check, CircleAlert as AlertCircle, RefreshCw, CreditCard as Edit3, Plus, Minus, DollarSign, Settings, Scan } from 'lucide-react-native';
-
-// Conditional import for Tesseract.js - only available on web
-let Tesseract: any = null;
-if (Platform.OS === 'web') {
-  try {
-    Tesseract = require('tesseract.js');
-  } catch (error) {
-    console.warn('Tesseract.js not available:', error);
-  }
-}
+import { Camera as CameraIcon, Image as ImageIcon, RotateCcw, X, Check, AlertCircle, RefreshCw, Edit3, Plus, Minus, DollarSign, Settings, Scan, Upload } from 'lucide-react-native';
 
 const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 
@@ -68,7 +58,6 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
   const [showEditModal, setShowEditModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currency, setCurrency] = useState<'USD' | 'VND'>('USD');
-  const [showSettings, setShowSettings] = useState(false);
   
   const cameraRef = useRef<CameraView>(null);
 
@@ -80,202 +69,108 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setFacing(current => (current === 'back' ? 'front' : 'back'));
   }, []);
 
-  // Create default extracted data for manual entry
-  const createDefaultExtractedData = useCallback((imageUri?: string): ExtractedData => {
-    return {
-      amount: 0,
-      description: t('scanner.manualEntryDescription'),
-      items: [],
-      confidence: 1, // Set to 1 for manual entry
-      currency: currency,
-      merchantName: '',
-      date: new Date().toISOString().split('T')[0], // Today's date in YYYY-MM-DD format
-    };
-  }, [currency, t]);
+  // Convert image to base64
+  const convertImageToBase64 = async (imageUri: string): Promise<string> => {
+    try {
+      if (Platform.OS === 'web') {
+        // For web, we can use fetch to get the blob and convert to base64
+        const response = await fetch(imageUri);
+        const blob = await response.blob();
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const base64 = (reader.result as string).split(',')[1];
+            resolve(base64);
+          };
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+      } else {
+        // For native platforms, use expo-file-system
+        const { FileSystem } = await import('expo-file-system');
+        const base64 = await FileSystem.readAsStringAsync(imageUri, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        return base64;
+      }
+    } catch (error) {
+      console.error('Error converting image to base64:', error);
+      throw new Error('Failed to process image');
+    }
+  };
 
-  // Real OCR processing using Tesseract.js (web only)
+  // Process image with Supabase Edge Function
   const processImageWithOCR = useCallback(async (imageUri: string): Promise<ExtractedData> => {
     try {
-      // Check if we're on web and Tesseract is available
-      if (Platform.OS !== 'web' || !Tesseract) {
-        throw new Error('OCR is only available on web platform. Please use the web version for automatic receipt scanning.');
-      }
-
-      // Configure Tesseract for the selected language
-      const ocrLanguage = language === 'vi' ? 'vie+eng' : 'eng';
+      // Convert image to base64
+      const base64Image = await convertImageToBase64(imageUri);
       
-      // Process image with Tesseract
-      const { data: { text, confidence } } = await Tesseract.recognize(
-        imageUri,
-        ocrLanguage,
-        {
-          logger: m => console.log(m) // Optional: log progress
-        }
-      );
-
-      if (!text || text.trim().length === 0) {
-        throw new Error('No text detected in image. Please ensure the receipt is clear and well-lit.');
-      }
-
-      if (confidence < 60) {
-        throw new Error('Low confidence scan. Please try again with better lighting or a clearer image.');
-      }
-
-      // Parse the OCR text based on currency
-      const parsedData = parseReceiptText(text, currency, language);
+      // Get Supabase URL from environment
+      const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
+      const supabaseAnonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
       
-      if (!parsedData.amount || parsedData.amount <= 0) {
+      if (!supabaseUrl || !supabaseAnonKey) {
+        throw new Error('Supabase configuration not found. Please set up your environment variables.');
+      }
+
+      // Call Supabase Edge Function
+      const response = await fetch(`${supabaseUrl}/functions/v1/ocr-receipt`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${supabaseAnonKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          imageData: base64Image,
+          currency: currency,
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.error || `OCR processing failed (${response.status})`);
+      }
+
+      const result = await response.json();
+      
+      if (!result.amount || result.amount <= 0) {
         throw new Error('Could not detect a valid total amount. Please ensure the receipt shows a clear total.');
       }
 
-      if (parsedData.items.length === 0) {
-        throw new Error('No items detected. Please ensure all items are clearly visible.');
-      }
-
-      return {
-        ...parsedData,
-        confidence: confidence / 100, // Convert to 0-1 scale
-      };
+      return result;
     } catch (error) {
       console.error('OCR Error:', error);
       throw error;
     }
-  }, [currency, language]);
-
-  // Parse receipt text based on currency and language
-  const parseReceiptText = (text: string, currency: 'USD' | 'VND', language: string): Omit<ExtractedData, 'confidence'> => {
-    const lines = text.split('\n').map(line => line.trim()).filter(line => line.length > 0);
-    
-    let items: ReceiptItem[] = [];
-    let totalAmount = 0;
-    let merchantName = '';
-    let receiptDate = '';
-
-    // Currency-specific patterns
-    const patterns = {
-      USD: {
-        price: /\$?(\d+\.?\d{0,2})/g,
-        total: /(?:total|sum|amount|subtotal)[\s:]*\$?(\d+\.?\d{0,2})/i,
-        item: /^(.+?)\s+\$?(\d+\.?\d{0,2})$/,
-      },
-      VND: {
-        price: /(\d{1,3}(?:[,.]?\d{3})*)\s*(?:đ|vnd|dong)?/gi,
-        total: /(?:tổng|total|sum|thành tiền|amount)[\s:]*(\d{1,3}(?:[,.]?\d{3})*)\s*(?:đ|vnd|dong)?/i,
-        item: /^(.+?)\s+(\d{1,3}(?:[,.]?\d{3})*)\s*(?:đ|vnd|dong)?$/,
-      }
-    };
-
-    const currentPatterns = patterns[currency];
-
-    // Extract merchant name (usually first few lines)
-    for (let i = 0; i < Math.min(3, lines.length); i++) {
-      const line = lines[i];
-      if (line.length > 3 && !currentPatterns.price.test(line)) {
-        merchantName = line;
-        break;
-      }
-    }
-
-    // Extract date
-    const datePattern = /(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/;
-    for (const line of lines) {
-      const dateMatch = line.match(datePattern);
-      if (dateMatch) {
-        receiptDate = dateMatch[1];
-        break;
-      }
-    }
-
-    // Extract total amount
-    for (const line of lines) {
-      const totalMatch = line.match(currentPatterns.total);
-      if (totalMatch) {
-        const amountStr = totalMatch[1].replace(/[,\.]/g, currency === 'USD' ? '.' : '');
-        totalAmount = parseFloat(amountStr) || 0;
-        break;
-      }
-    }
-
-    // Extract items
-    let itemId = 1;
-    for (const line of lines) {
-      const itemMatch = line.match(currentPatterns.item);
-      if (itemMatch) {
-        const itemName = itemMatch[1].trim();
-        const priceStr = itemMatch[2].replace(/[,]/g, currency === 'USD' ? '' : '');
-        const price = parseFloat(priceStr) || 0;
-
-        if (itemName.length > 2 && price > 0) {
-          // Skip lines that look like totals or taxes
-          if (!/(?:total|tax|subtotal|discount|tổng|thuế)/i.test(itemName)) {
-            items.push({
-              id: itemId.toString(),
-              name: itemName,
-              price: price,
-              quantity: 1,
-            });
-            itemId++;
-          }
-        }
-      }
-    }
-
-    // If no total found, calculate from items
-    if (totalAmount === 0 && items.length > 0) {
-      totalAmount = items.reduce((sum, item) => sum + (item.price * (item.quantity || 1)), 0);
-    }
-
-    // Generate description
-    const description = merchantName || 
-      (items.length > 0 ? `Receipt from ${items[0].name.split(' ')[0]} store` : 'Receipt scan') ||
-      'Scanned receipt';
-
-    return {
-      amount: totalAmount,
-      description,
-      items,
-      currency,
-      merchantName: merchantName || undefined,
-      date: receiptDate || undefined,
-    };
-  };
+  }, [currency]);
 
   const processImage = useCallback(async (imageUri: string) => {
     setIsProcessing(true);
     setError(null);
     
     try {
-      // For web platform, attempt OCR processing
-      if (Platform.OS === 'web') {
-        const data = await processImageWithOCR(imageUri);
-        setExtractedData(data);
-      } else {
-        // For native platforms, create default data and open manual entry
-        const defaultData = createDefaultExtractedData(imageUri);
-        setExtractedData(defaultData);
-        // Automatically open edit modal for manual entry on native
-        setTimeout(() => {
-          setShowEditModal(true);
-        }, 100);
-      }
+      const data = await processImageWithOCR(imageUri);
+      setExtractedData(data);
     } catch (error) {
       console.error('Processing error:', error);
+      setError(error instanceof Error ? error.message : 'Failed to process receipt');
       
-      // For web platform errors, show error message
-      if (Platform.OS === 'web') {
-        setError(error instanceof Error ? error.message : 'Failed to process receipt');
-      } else {
-        // For native platforms, fallback to manual entry even on error
-        const defaultData = createDefaultExtractedData(imageUri);
-        setExtractedData(defaultData);
-        setTimeout(() => {
-          setShowEditModal(true);
-        }, 100);
-      }
+      // Create fallback data for manual entry
+      const fallbackData: ExtractedData = {
+        amount: 0,
+        description: 'Manual entry required',
+        items: [],
+        confidence: 0,
+        currency: currency,
+      };
+      setExtractedData(fallbackData);
+      setTimeout(() => {
+        setShowEditModal(true);
+      }, 100);
     } finally {
       setIsProcessing(false);
     }
-  }, [processImageWithOCR, createDefaultExtractedData]);
+  }, [processImageWithOCR, currency]);
 
   const takePicture = useCallback(async () => {
     if (!cameraRef.current) return;
@@ -325,7 +220,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
 
   const handleSaveExpense = useCallback((data: ExtractedData) => {
     try {
-      // Convert VND to USD for storage consistency (mock conversion)
+      // Convert VND to USD for storage consistency (mock conversion rate)
       const amountInUSD = data.currency === 'VND' ? data.amount / 24000 : data.amount;
       
       addExpense({
@@ -335,7 +230,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
         label: 'nice-to-have' as ExpenseLabel,
         date: new Date().toISOString(),
         imageUri: capturedImage || undefined,
-        notes: `Scanned receipt - Confidence: ${Math.round(data.confidence * 100)}%${data.merchantName ? ` - ${data.merchantName}` : ''}`,
+        notes: `OCR Scan - Confidence: ${Math.round(data.confidence * 100)}%${data.merchantName ? ` - ${data.merchantName}` : ''}`,
       });
       
       onScanComplete(data);
@@ -353,86 +248,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
     setIsProcessing(false);
   }, []);
 
-  // Web fallback
-  if (Platform.OS === 'web') {
-    return (
-      <Modal visible animationType="slide" presentationStyle="fullScreen">
-        <View style={[styles.container, { backgroundColor: colors.background }]}>
-          <View style={styles.header}>
-            <TouchableOpacity onPress={onClose} style={styles.closeButton}>
-              <X size={24} color={colors.text} />
-            </TouchableOpacity>
-            <Text style={[styles.title, { color: colors.text }]}>
-              {t('scanner.title')}
-            </Text>
-            <TouchableOpacity onPress={() => setShowSettings(true)} style={styles.settingsButton}>
-              <Settings size={24} color={colors.text} />
-            </TouchableOpacity>
-          </View>
-
-          {/* Currency Settings */}
-          <CurrencySelector
-            currency={currency}
-            setCurrency={setCurrency}
-            colors={colors}
-            t={t}
-          />
-
-          {isProcessing ? (
-            <ProcessingView
-              capturedImage={capturedImage}
-              colors={colors}
-              t={t}
-            />
-          ) : extractedData ? (
-            <ExtractedDataView
-              data={extractedData}
-              colors={colors}
-              t={t}
-              onSave={() => handleSaveExpense(extractedData)}
-              onEdit={() => setShowEditModal(true)}
-              onRetry={retryProcessing}
-              imageUri={capturedImage}
-            />
-          ) : (
-            <View style={styles.webFallbackContainer}>
-              <View style={[styles.webFallbackContent, { backgroundColor: colors.surface }]}>
-                <Scan size={64} color={colors.primary} />
-                <Text style={[styles.webFallbackTitle, { color: colors.text }]}>
-                  Receipt Scanner
-                </Text>
-                <Text style={[styles.webFallbackDescription, { color: colors.textSecondary }]}>
-                  Upload a clear image of your receipt for automatic text recognition
-                </Text>
-                
-                <TouchableOpacity
-                  style={[styles.uploadButton, { backgroundColor: colors.primary }]}
-                  onPress={pickImage}
-                >
-                  <ImageIcon size={20} color="white" />
-                  <Text style={[styles.uploadButtonText, { color: 'white' }]}>
-                    Select Receipt Image
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </View>
-          )}
-
-          {error && (
-            <ErrorView
-              error={error}
-              colors={colors}
-              onRetry={retryProcessing}
-              onReset={resetScanner}
-              canRetry={!!capturedImage}
-            />
-          )}
-        </View>
-      </Modal>
-    );
-  }
-
-  // Native camera implementation - OCR not available
+  // Permission handling
   if (!permission) {
     return <View />;
   }
@@ -470,9 +286,7 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
           <Text style={[styles.title, { color: colors.text }]}>
             {t('scanner.title')}
           </Text>
-          <TouchableOpacity onPress={() => setShowSettings(true)} style={styles.settingsButton}>
-            <Settings size={24} color={colors.text} />
-          </TouchableOpacity>
+          <View style={styles.headerSpacer} />
         </View>
 
         {/* Currency Settings */}
@@ -483,11 +297,11 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
           t={t}
         />
 
-        {/* Native platform notice */}
-        <View style={[styles.nativeNoticeContainer, { backgroundColor: colors.surface }]}>
-          <AlertCircle size={20} color={colors.primary} />
-          <Text style={[styles.nativeNoticeText, { color: colors.text }]}>
-            {t('scanner.nativeNotice')}
+        {/* OCR Status Banner */}
+        <View style={[styles.ocrBanner, { backgroundColor: colors.surface }]}>
+          <Scan size={20} color={colors.primary} />
+          <Text style={[styles.ocrBannerText, { color: colors.text }]}>
+            Powered by Google Cloud Vision AI for accurate text recognition
           </Text>
         </View>
 
@@ -509,43 +323,50 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
           />
         ) : (
           <View style={styles.cameraContainer}>
-            <CameraView 
-              ref={cameraRef}
-              style={[styles.camera, { width: scannerWidth, height: scannerHeight }]} 
-              facing={facing}
-              autofocus="on"
-            >
-              <View style={styles.overlay}>
-                <View style={[styles.scanFrame, { borderColor: colors.primary }]}>
-                  <Text style={[styles.scanInstructions, { color: colors.primary }]}>
-                    Position receipt within frame
-                  </Text>
-                </View>
-                
-                <View style={styles.controls}>
-                  <TouchableOpacity
-                    style={[styles.controlButton, { backgroundColor: colors.surface }]}
-                    onPress={pickImage}
-                  >
-                    <ImageIcon size={24} color={colors.text} />
-                  </TouchableOpacity>
+            {Platform.OS === 'web' ? (
+              <WebUploadView
+                colors={colors}
+                onPickImage={pickImage}
+              />
+            ) : (
+              <CameraView 
+                ref={cameraRef}
+                style={[styles.camera, { width: scannerWidth, height: scannerHeight }]} 
+                facing={facing}
+                autofocus="on"
+              >
+                <View style={styles.overlay}>
+                  <View style={[styles.scanFrame, { borderColor: colors.primary }]}>
+                    <Text style={[styles.scanInstructions, { color: colors.primary }]}>
+                      Position receipt within frame
+                    </Text>
+                  </View>
                   
-                  <TouchableOpacity
-                    style={[styles.captureButton, { backgroundColor: colors.primary }]}
-                    onPress={takePicture}
-                  >
-                    <CameraIcon size={32} color="white" />
-                  </TouchableOpacity>
-                  
-                  <TouchableOpacity
-                    style={[styles.controlButton, { backgroundColor: colors.surface }]}
-                    onPress={toggleCameraFacing}
-                  >
-                    <RotateCcw size={24} color={colors.text} />
-                  </TouchableOpacity>
+                  <View style={styles.controls}>
+                    <TouchableOpacity
+                      style={[styles.controlButton, { backgroundColor: colors.surface }]}
+                      onPress={pickImage}
+                    >
+                      <ImageIcon size={24} color={colors.text} />
+                    </TouchableOpacity>
+                    
+                    <TouchableOpacity
+                      style={[styles.captureButton, { backgroundColor: colors.primary }]}
+                      onPress={takePicture}
+                    >
+                      <CameraIcon size={32} color="white" />
+                    </TouchableOpacity>
+                    
+                    <TouchableOpacity
+                      style={[styles.controlButton, { backgroundColor: colors.surface }]}
+                      onPress={toggleCameraFacing}
+                    >
+                      <RotateCcw size={24} color={colors.text} />
+                    </TouchableOpacity>
+                  </View>
                 </View>
-              </View>
-            </CameraView>
+              </CameraView>
+            )}
           </View>
         )}
 
@@ -574,6 +395,37 @@ export default function ReceiptScanner({ onScanComplete, onClose }: ScannerProps
         )}
       </View>
     </Modal>
+  );
+}
+
+// Web Upload View Component
+function WebUploadView({
+  colors,
+  onPickImage,
+}: {
+  colors: any;
+  onPickImage: () => void;
+}) {
+  return (
+    <View style={[styles.webUploadContainer, { backgroundColor: colors.surface }]}>
+      <Upload size={64} color={colors.primary} />
+      <Text style={[styles.webUploadTitle, { color: colors.text }]}>
+        Upload Receipt Image
+      </Text>
+      <Text style={[styles.webUploadDescription, { color: colors.textSecondary }]}>
+        Select a clear image of your receipt for automatic text recognition
+      </Text>
+      
+      <TouchableOpacity
+        style={[styles.uploadButton, { backgroundColor: colors.primary }]}
+        onPress={onPickImage}
+      >
+        <ImageIcon size={20} color="white" />
+        <Text style={[styles.uploadButtonText, { color: 'white' }]}>
+          Select Receipt Image
+        </Text>
+      </TouchableOpacity>
+    </View>
   );
 }
 
@@ -652,10 +504,10 @@ function ProcessingView({
       )}
       <ActivityIndicator size="large" color={colors.primary} />
       <Text style={[styles.processingText, { color: colors.text }]}>
-        {Platform.OS === 'web' ? 'Processing receipt with OCR...' : 'Image captured successfully'}
+        Processing receipt with AI...
       </Text>
       <Text style={[styles.processingSubtext, { color: colors.textSecondary }]}>
-        {Platform.OS === 'web' ? 'Extracting text and analyzing items' : t('scanner.manualEntryDescription')}
+        Extracting text and analyzing items
       </Text>
     </View>
   );
@@ -692,6 +544,12 @@ function ExtractedDataView({
     }).format(amount);
   };
 
+  const getConfidenceColor = (confidence: number) => {
+    if (confidence >= 0.8) return colors.success;
+    if (confidence >= 0.6) return colors.warning;
+    return colors.error;
+  };
+
   return (
     <ScrollView style={styles.resultContainer} showsVerticalScrollIndicator={false}>
       {imageUri && (
@@ -701,11 +559,11 @@ function ExtractedDataView({
       <View style={[styles.resultCard, { backgroundColor: colors.surface }]}>
         <View style={styles.resultHeader}>
           <Text style={[styles.resultTitle, { color: colors.text }]}>
-            {Platform.OS === 'web' ? 'Scan Results' : 'Receipt Details'}
+            Scan Results
           </Text>
-          <View style={[styles.confidenceContainer, { backgroundColor: `${colors.success}20` }]}>
-            <Text style={[styles.confidenceText, { color: colors.success }]}>
-              {Platform.OS === 'web' ? `${Math.round(data.confidence * 100)}% confidence` : 'Manual Entry'}
+          <View style={[styles.confidenceContainer, { backgroundColor: `${getConfidenceColor(data.confidence)}20` }]}>
+            <Text style={[styles.confidenceText, { color: getConfidenceColor(data.confidence) }]}>
+              {Math.round(data.confidence * 100)}% confidence
             </Text>
           </View>
         </View>
@@ -726,7 +584,7 @@ function ExtractedDataView({
             Total Amount
           </Text>
           <Text style={[styles.resultValue, { color: colors.text }]}>
-            {data.amount > 0 ? formatAmount(data.amount, data.currency) : 'Not set'}
+            {data.amount > 0 ? formatAmount(data.amount, data.currency) : 'Not detected'}
           </Text>
         </View>
 
@@ -738,6 +596,17 @@ function ExtractedDataView({
             {data.description}
           </Text>
         </View>
+
+        {data.date && (
+          <View style={styles.resultItem}>
+            <Text style={[styles.resultLabel, { color: colors.textSecondary }]}>
+              Date
+            </Text>
+            <Text style={[styles.resultValue, { color: colors.text }]}>
+              {data.date}
+            </Text>
+          </View>
+        )}
 
         {data.items && data.items.length > 0 && (
           <View style={styles.itemsContainer}>
@@ -768,17 +637,15 @@ function ExtractedDataView({
             </Text>
           </TouchableOpacity>
 
-          {Platform.OS === 'web' && (
-            <TouchableOpacity
-              style={[styles.actionButton, styles.retryButton, { borderColor: colors.warning }]}
-              onPress={onRetry}
-            >
-              <RefreshCw size={16} color={colors.warning} />
-              <Text style={[styles.actionButtonText, { color: colors.warning }]}>
-                Rescan
-              </Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            style={[styles.actionButton, styles.retryButton, { borderColor: colors.warning }]}
+            onPress={onRetry}
+          >
+            <RefreshCw size={16} color={colors.warning} />
+            <Text style={[styles.actionButtonText, { color: colors.warning }]}>
+              Rescan
+            </Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={[styles.actionButton, styles.saveButton, { backgroundColor: colors.primary }]}
@@ -816,7 +683,7 @@ function ErrorView({
         {error}
       </Text>
       <View style={styles.errorActions}>
-        {canRetry && Platform.OS === 'web' && (
+        {canRetry && (
           <TouchableOpacity
             style={[styles.errorButton, { backgroundColor: colors.warning }]}
             onPress={onRetry}
@@ -1004,12 +871,12 @@ const styles = StyleSheet.create({
   closeButton: {
     padding: 8,
   },
-  settingsButton: {
-    padding: 8,
-  },
   title: {
     fontSize: 18,
     fontFamily: 'Inter-SemiBold',
+  },
+  headerSpacer: {
+    width: 40,
   },
   currencySelector: {
     flexDirection: 'row',
@@ -1018,7 +885,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingVertical: 12,
     marginHorizontal: 16,
-    marginBottom: 16,
+    marginBottom: 8,
     borderRadius: 12,
   },
   currencySelectorLabel: {
@@ -1042,7 +909,7 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontFamily: 'Inter-SemiBold',
   },
-  nativeNoticeContainer: {
+  ocrBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: 16,
@@ -1052,7 +919,7 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     gap: 8,
   },
-  nativeNoticeText: {
+  ocrBannerText: {
     fontSize: 14,
     fontFamily: 'Inter-Regular',
     flex: 1,
@@ -1113,6 +980,40 @@ const styles = StyleSheet.create({
     borderRadius: 36,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  webUploadContainer: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    margin: 16,
+    borderRadius: 16,
+    padding: 32,
+  },
+  webUploadTitle: {
+    fontSize: 20,
+    fontFamily: 'Inter-Bold',
+    marginTop: 16,
+    marginBottom: 8,
+    textAlign: 'center',
+  },
+  webUploadDescription: {
+    fontSize: 14,
+    fontFamily: 'Inter-Regular',
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: 24,
+  },
+  uploadButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 24,
+    paddingVertical: 12,
+    borderRadius: 8,
+    gap: 8,
+  },
+  uploadButtonText: {
+    fontSize: 16,
+    fontFamily: 'Inter-SemiBold',
   },
   processingContainer: {
     flex: 1,
@@ -1263,45 +1164,6 @@ const styles = StyleSheet.create({
   },
   errorButtonText: {
     fontSize: 12,
-    fontFamily: 'Inter-SemiBold',
-  },
-  webFallbackContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 16,
-  },
-  webFallbackContent: {
-    alignItems: 'center',
-    padding: 32,
-    borderRadius: 16,
-    width: '100%',
-    maxWidth: 400,
-  },
-  webFallbackTitle: {
-    fontSize: 20,
-    fontFamily: 'Inter-Bold',
-    marginTop: 16,
-    marginBottom: 8,
-    textAlign: 'center',
-  },
-  webFallbackDescription: {
-    fontSize: 14,
-    fontFamily: 'Inter-Regular',
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 24,
-  },
-  uploadButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 24,
-    paddingVertical: 12,
-    borderRadius: 8,
-    gap: 8,
-  },
-  uploadButtonText: {
-    fontSize: 16,
     fontFamily: 'Inter-SemiBold',
   },
   permissionContainer: {
